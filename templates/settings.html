@@ -1,0 +1,76 @@
+{% extends "base.html" %}
+
+{% block title %}系统设置{% endblock %}
+
+{% block content %}
+
+<h2>系统设置</h2>
+<p>管理便民小助手的基本信息。</p>
+
+<div class="card">
+    <h3>机器人基本设置</h3>
+
+    <form method="POST" action="/settings">
+
+        <label>机器人名称</label>
+        <input
+            type="text"
+            name="bot_name"
+            value="{{ settings.bot_name if settings else '便民小助手' }}"
+            placeholder="请输入机器人名称"
+        >
+
+        <label>默认城市</label>
+        <input
+            type="text"
+            name="default_city"
+            value="{{ settings.default_city if settings else '' }}"
+            placeholder="请输入默认城市"
+        >
+
+        <label>机器人语言</label>
+        <select name="bot_language">
+            <option value="zh">中文</option>
+            <option value="my">缅甸语</option>
+        </select>
+
+        <button type="submit">保存设置</button>
+    </form>
+</div>
+
+<style>
+.card {
+    background: white;
+    border: 1px solid #ddd;
+    border-radius: 10px;
+    padding: 20px;
+    margin-bottom: 20px;
+}
+
+label {
+    display: block;
+    margin-top: 15px;
+}
+
+input, select {
+    display: block;
+    width: 100%;
+    box-sizing: border-box;
+    padding: 10px;
+    margin-top: 8px;
+    border: 1px solid #ccc;
+    border-radius: 6px;
+}
+
+button {
+    margin-top: 20px;
+    padding: 10px 20px;
+    border: 0;
+    border-radius: 6px;
+    background: #1769aa;
+    color: white;
+    cursor: pointer;
+}
+</style>
+
+{% endblock %}
