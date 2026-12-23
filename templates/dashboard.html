@@ -1,0 +1,71 @@
+{% extends "base.html" %}
+
+{% block title %}后台首页{% endblock %}
+
+{% block content %}
+<h2>便民小助手管理后台</h2>
+
+<p>欢迎进入管理后台，请选择需要管理的功能。</p>
+
+<div class="dashboard-grid">
+
+    <div class="card">
+        <h3>城市管理</h3>
+        <p>管理城市及地区信息。</p>
+        <a href="/cities">进入管理</a>
+    </div>
+
+    <div class="card">
+        <h3>商家管理</h3>
+        <p>管理商家资料和联系方式。</p>
+        <a href="/merchants">进入管理</a>
+    </div>
+
+    <div class="card">
+        <h3>帖子管理</h3>
+        <p>管理用户发布的信息。</p>
+        <a href="/posts">进入管理</a>
+    </div>
+
+    <div class="card">
+        <h3>打车订单</h3>
+        <p>查看和处理打车需求。</p>
+        <a href="/taxi">进入管理</a>
+    </div>
+
+    <div class="card">
+        <h3>系统设置</h3>
+        <p>管理机器人相关设置。</p>
+        <a href="/settings">进入设置</a>
+    </div>
+
+</div>
+
+<style>
+.dashboard-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 15px;
+    margin-top: 20px;
+}
+
+.card {
+    background: white;
+    border: 1px solid #ddd;
+    border-radius: 10px;
+    padding: 20px;
+}
+
+.card h3 {
+    margin-top: 0;
+}
+
+.card a {
+    display: inline-block;
+    margin-top: 10px;
+    color: #1769aa;
+    text-decoration: none;
+    font-weight: bold;
+}
+</style>
+{% endblock %}
