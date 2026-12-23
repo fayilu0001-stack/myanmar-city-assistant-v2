@@ -31,13 +31,14 @@
 
             <div id="buttons-area">
                 <div class="post-button-row" style="border:1px solid #ddd;padding:12px;margin-bottom:10px;border-radius:8px;">
+
                     <label>按钮文字</label>
                     <input type="text" name="button_text[]" placeholder="例如：联系客服">
 
                     <label>按钮类型</label>
                     <select name="button_kind[]">
                         <option value="url">网页链接</option>
-                        <option value="telegram">Telegram 用户名</option>
+                        <option value="username">Telegram 用户名</option>
                     </select>
 
                     <label>链接或 Telegram 用户名</label>
@@ -47,9 +48,7 @@
                 </div>
             </div>
 
-            <button type="button" onclick="addPostButton()">
-                + 添加底部按钮
-            </button>
+            <button type="button" onclick="addPostButton()">+ 添加底部按钮</button>
 
             <hr>
 
@@ -116,21 +115,15 @@
 
                     {% if p.status != 'published' %}
                     <form method="POST" action="/posts/publish/{{ p.id }}">
-                        <button type="submit" class="btn btn-primary">
-                            立即发送
-                        </button>
+                        <button type="submit" class="btn btn-primary">立即发送</button>
                     </form>
                     {% endif %}
 
-                    <a href="/posts/edit/{{ p.id }}" class="btn">
-                        编辑
-                    </a>
+                    <a href="/posts/edit/{{ p.id }}" class="btn">编辑</a>
 
                     <form method="POST" action="/posts/delete/{{ p.id }}"
                           onsubmit="return confirm('确定删除这条帖子吗？');">
-                        <button type="submit" class="btn btn-danger">
-                            删除
-                        </button>
+                        <button type="submit" class="btn btn-danger">删除</button>
                     </form>
 
                 </div>
@@ -158,7 +151,7 @@ function addPostButton() {
         <label>按钮类型</label>
         <select name="button_kind[]">
             <option value="url">网页链接</option>
-            <option value="telegram">Telegram 用户名</option>
+            <option value="username">Telegram 用户名</option>
         </select>
 
         <label>链接或 Telegram 用户名</label>
