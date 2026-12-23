@@ -1,10 +1,15 @@
+Python
+
 import os
 import sqlite3
 import logging
 import threading
+import json
+import uuid
 import asyncio
-from datetime import datetime
+from datetime import datetime, timezone, timedelta
 from functools import wraps
+from werkzeug.utils import secure_filename
 
 from flask import Flask, render_template, request, redirect, url_for, session, flash
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
@@ -18,6 +23,14 @@ from telegram.ext import (
 # =========================================================
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.getenv("DATABASE_PATH", os.path.join(BASE_DIR, "citylife.db"))
+UPLOAD_DIR = os.path.join(BASE_DIR, "uploads")
+os.makedirs(UPLOAD_DIR, exist_ok=True)
+
+ALLOWED_MEDIA = {
+    "png", "jpg", "jpeg", "webp", "gif",
+    "mp4", "mov", "m4v"
+}
+
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 ADMIN_USERNAME = os.getenv("ADMIN_USERNAME", "admin")
 ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "change-this-password")
@@ -30,6 +43,7 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 web = Flask(__name__)
+web.config["MAX_CONTENT_LENGTH"] = 50 * 1024 * 1024
 web.secret_key = SECRET_KEY
 
 
@@ -106,12 +120,32 @@ def init_db():
             created_at TEXT DEFAULT CURRENT_TIMESTAMP
         );
         """)
+
+        upgrades = [
+            ("merchants", "media_json", "TEXT DEFAULT '[]'"),
+            ("posts", "media_json", "TEXT DEFAULT '[]'"),
+            ("posts", "buttons_json", "TEXT DEFAULT '[]'"),
+            ("posts", "send_error", "TEXT DEFAULT ''"),
+        ]
+
+        for table, column, definition in upgrades:
+            existing = [
+                r[1] for r in
+                db.execute(f"PRAGMA table_info({table})").fetchall()
+            ]
+            if column not in existing:
+                db.execute(
+                    f"ALTER TABLE {table} ADD COLUMN {column} {definition}"
+                )
+
         db.commit()
 
 
 def setting(key, default=""):
     with conn() as db:
-        row = db.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+        row = db.execute(
+            "SELECT value FROM settings WHERE key=?", (key,)
+        ).fetchone()
     return row["value"] if row else default
 
 
@@ -129,7 +163,7 @@ init_db()
 
 
 # =========================================================
-# Admin login and dashboard
+# Admin login
 # =========================================================
 def login_required(fn):
     @wraps(fn)
@@ -150,10 +184,13 @@ def login():
     if request.method == "POST":
         username = request.form.get("username", "").strip()
         password = request.form.get("password", "")
+
         if username == ADMIN_USERNAME and password == ADMIN_PASSWORD:
             session["admin_logged_in"] = True
             return redirect(url_for("dashboard"))
+
         flash("账号或密码错误")
+
     return render_template("login.html")
 
 
@@ -168,19 +205,34 @@ def logout():
 def dashboard():
     with conn() as db:
         counts = {
-            "cities": db.execute("SELECT COUNT(*) FROM cities").fetchone()[0],
-            "merchants": db.execute("SELECT COUNT(*) FROM merchants").fetchone()[0],
-            "posts": db.execute("SELECT COUNT(*) FROM posts").fetchone()[0],
-            "orders": db.execute("SELECT COUNT(*) FROM orders").fetchone()[0],
+            "cities": db.execute(
+                "SELECT COUNT(*) FROM cities"
+            ).fetchone()[0],
+            "merchants": db.execute(
+                "SELECT COUNT(*) FROM merchants"
+            ).fetchone()[0],
+            "posts": db.execute(
+                "SELECT COUNT(*) FROM posts"
+            ).fetchone()[0],
+            "orders": db.execute(
+                "SELECT COUNT(*) FROM orders"
+            ).fetchone()[0],
             "pending_orders": db.execute(
                 "SELECT COUNT(*) FROM orders WHERE status='待处理'"
             ).fetchone()[0],
         }
+
         latest_orders = db.execute(
             "SELECT * FROM orders ORDER BY id DESC LIMIT 10"
         ).fetchall()
-    return render_template("dashboard.html", counts=counts, stats=counts,
-                           latest_orders=latest_orders, orders=latest_orders)
+
+    return render_template(
+        "dashboard.html",
+        counts=counts,
+        stats=counts,
+        latest_orders=latest_orders,
+        orders=latest_orders
+    )
 
 
 # =========================================================
@@ -192,12 +244,20 @@ def cities():
     with conn() as db:
         if request.method == "POST":
             name = request.form.get("name", "").strip()
+
             if name:
-                db.execute("INSERT INTO cities(name) VALUES(?)", (name,))
+                db.execute(
+                    "INSERT INTO cities(name) VALUES(?)", (name,)
+                )
                 db.commit()
                 flash("城市添加成功")
+
             return redirect(url_for("cities"))
-        rows = db.execute("SELECT * FROM cities ORDER BY id DESC").fetchall()
+
+        rows = db.execute(
+            "SELECT * FROM cities ORDER BY id DESC"
+        ).fetchall()
+
     return render_template("cities.html", cities=rows, rows=rows)
 
 
@@ -208,29 +268,79 @@ def delete_city(i):
         db.execute("DELETE FROM merchants WHERE city_id=?", (i,))
         db.execute("DELETE FROM cities WHERE id=?", (i,))
         db.commit()
+
     return redirect(url_for("cities"))
 
 
 # =========================================================
-# Merchants
+# Uploads and merchants
 # =========================================================
+def save_uploads(files):
+    saved = []
+
+    for f in files:
+        if not f or not f.filename:
+            continue
+
+        original = secure_filename(f.filename)
+        ext = original.rsplit(".", 1)[-1].lower() if "." in original else ""
+
+        if ext not in ALLOWED_MEDIA:
+            raise ValueError("只允许上传图片或视频文件")
+
+        name = f"{uuid.uuid4().hex}.{ext}"
+        f.save(os.path.join(UPLOAD_DIR, name))
+        saved.append(name)
+
+    return saved
+
+
+def media_urls(raw):
+    try:
+        names = json.loads(raw or "[]")
+        return [
+            url_for("uploaded_media", filename=n)
+            for n in names
+        ]
+    except Exception:
+        return []
+
+
+@web.route("/uploads/<path:filename>")
+@login_required
+def uploaded_media(filename):
+    from flask import send_from_directory
+    return send_from_directory(UPLOAD_DIR, filename)
+
+
 @web.route("/merchants", methods=["GET", "POST"])
 @login_required
 def merchants():
     with conn() as db:
         if request.method == "POST":
+            try:
+                files = save_uploads(request.files.getlist("media"))
+            except ValueError as e:
+                flash(str(e))
+                return redirect(url_for("merchants"))
+
             db.execute("""
-                INSERT INTO merchants(city_id,name,category,phone,address,description)
-                VALUES(?,?,?,?,?,?)
+                INSERT INTO merchants(
+                    city_id,name,category,phone,address,description,media_json
+                )
+                VALUES(?,?,?,?,?,?,?)
             """, (
                 request.form.get("city_id") or None,
                 request.form.get("name", "").strip(),
                 request.form.get("category", "").strip(),
                 request.form.get("phone", "").strip(),
                 request.form.get("address", "").strip(),
-                request.form.get("description", "").strip()
+                request.form.get("description", "").strip(),
+                json.dumps(files)
             ))
+
             db.commit()
+            flash("商家添加成功")
             return redirect(url_for("merchants"))
 
         rows = db.execute("""
@@ -239,9 +349,24 @@ def merchants():
             LEFT JOIN cities c ON c.id=m.city_id
             ORDER BY m.id DESC
         """).fetchall()
-        city_rows = db.execute("SELECT * FROM cities ORDER BY name").fetchall()
-    return render_template("merchants.html", merchants=rows, rows=rows,
-                           cities=city_rows)
+
+        city_rows = db.execute(
+            "SELECT * FROM cities ORDER BY name"
+        ).fetchall()
+
+    merchants_view = []
+
+    for row in rows:
+        item = dict(row)
+        item["media_urls"] = media_urls(item.get("media_json"))
+        merchants_view.append(item)
+
+    return render_template(
+        "merchants.html",
+        merchants=merchants_view,
+        rows=rows,
+        cities=city_rows
+    )
 
 
 @web.route("/merchants/delete/<int:i>", methods=["POST", "GET"])
@@ -250,42 +375,152 @@ def delete_merchant(i):
     with conn() as db:
         db.execute("DELETE FROM merchants WHERE id=?", (i,))
         db.commit()
+
     return redirect(url_for("merchants"))
 
 
 # =========================================================
 # Posts
 # =========================================================
+def normalize_local_datetime(value):
+    value = (value or "").strip()
+
+    if not value:
+        return ""
+
+    try:
+        offset = int(request.form.get("timezone_offset", "0"))
+        zone = timezone(timedelta(minutes=-offset))
+        return datetime.fromisoformat(value).replace(tzinfo=zone).isoformat()
+    except Exception:
+        raise ValueError("发布时间格式不正确，请重新选择")
+
+
+def read_post_form():
+    texts = request.form.getlist("button_text[]")
+    targets = request.form.getlist("button_target[]")
+    kinds = request.form.getlist("button_kind[]")
+
+    buttons = []
+
+    for idx, label in enumerate(texts):
+        label = label.strip()
+        target = targets[idx].strip() if idx < len(targets) else ""
+        kind = kinds[idx] if idx < len(kinds) else "url"
+
+        if not label or not target:
+            continue
+
+        if kind == "username":
+            target = target.lstrip("@")
+            target = "https://t.me/" + target
+        elif not target.startswith(("https://", "http://", "tg://")):
+            target = "https://" + target
+
+        buttons.append({"text": label, "url": target})
+
+    return buttons
+
+
+def post_record(row):
+    item = dict(row)
+
+    try:
+        item["buttons"] = json.loads(item.get("buttons_json") or "[]")
+    except Exception:
+        item["buttons"] = []
+
+    try:
+        item["media"] = json.loads(item.get("media_json") or "[]")
+    except Exception:
+        item["media"] = []
+
+    return item
+
+
 @web.route("/posts", methods=["GET", "POST"])
 @login_required
 def posts():
     with conn() as db:
         if request.method == "POST":
+            title = request.form.get("title", "").strip()
+            content = request.form.get("content", "").strip()
+
+            if not title and not content:
+                flash("请填写帖子标题或文案")
+                return redirect(url_for("posts"))
+
+            try:
+                files = save_uploads(request.files.getlist("media"))
+            except ValueError as e:
+                flash(str(e))
+                return redirect(url_for("posts"))
+
+            buttons = read_post_form()
+            scheduled = normalize_local_datetime(
+                request.form.get("scheduled_at", "")
+            )
+
+            status = "scheduled" if scheduled else "draft"
+
             db.execute("""
-                INSERT INTO posts(title,content,button_text,button_url,
-                                  scheduled_at,status,pinned)
-                VALUES(?,?,?,?,?,?,?)
+                INSERT INTO posts(
+                    title,content,button_text,button_url,
+                    scheduled_at,status,pinned,media_json,buttons_json
+                )
+                VALUES(?,?,?,?,?,?,?,?,?)
             """, (
-                request.form.get("title", "").strip(),
-                request.form.get("content", "").strip(),
-                request.form.get("button_text", "").strip(),
-                request.form.get("button_url", "").strip(),
-                request.form.get("scheduled_at", "").strip(),
-                request.form.get("status", "draft").strip(),
-                1 if request.form.get("pin") or request.form.get("pinned") else 0
+                title,
+                content,
+                "",
+                "",
+                scheduled,
+                status,
+                1 if request.form.get("pin") else 0,
+                json.dumps(files),
+                json.dumps(buttons)
             ))
+
+            post_id = db.execute(
+                "SELECT last_insert_rowid()"
+            ).fetchone()[0]
+
             db.commit()
+
+            if request.form.get("publish_now") == "1":
+                with conn() as d:
+                    d.execute(
+                        "UPDATE posts SET status='pending' WHERE id=?",
+                        (post_id,)
+                    )
+                    d.commit()
+
+                flash("帖子已加入发送队列")
+            else:
+                flash(
+                    "定时帖子已保存" if scheduled else "草稿已保存"
+                )
+
             return redirect(url_for("posts"))
-        rows = db.execute("SELECT * FROM posts ORDER BY id DESC").fetchall()
-    return render_template("posts.html", posts=rows, rows=rows)
+
+        rows = db.execute(
+            "SELECT * FROM posts ORDER BY id DESC"
+        ).fetchall()
+
+    return render_template(
+        "posts.html",
+        posts=[post_record(r) for r in rows],
+        rows=rows
+    )
 
 
-@web.route("/posts/delete/<int:i>", methods=["POST", "GET"])
+@web.route("/posts/delete/<int:i>", methods=["POST"])
 @login_required
 def delete_post(i):
     with conn() as db:
         db.execute("DELETE FROM posts WHERE id=?", (i,))
         db.commit()
+
     return redirect(url_for("posts"))
 
 
@@ -294,35 +529,89 @@ def delete_post(i):
 def edit_post(i):
     with conn() as db:
         if request.method == "POST":
+            old = db.execute(
+                "SELECT * FROM posts WHERE id=?", (i,)
+            ).fetchone()
+
+            if not old:
+                return redirect(url_for("posts"))
+
+            files = json.loads(old["media_json"] or "[]")
+
+            try:
+                files += save_uploads(request.files.getlist("media"))
+            except ValueError as e:
+                flash(str(e))
+                return redirect(url_for("edit_post", i=i))
+
+            buttons = read_post_form()
+            scheduled = normalize_local_datetime(
+                request.form.get("scheduled_at", "")
+            )
+
+            status = (
+                "scheduled" if scheduled
+                else request.form.get("status", "draft")
+            )
+
             db.execute("""
-                UPDATE posts SET title=?,content=?,button_text=?,button_url=?,
-                scheduled_at=?,status=?,pinned=? WHERE id=?
+                UPDATE posts
+                SET title=?,content=?,scheduled_at=?,status=?,
+                    pinned=?,media_json=?,buttons_json=?
+                WHERE id=?
             """, (
                 request.form.get("title", "").strip(),
                 request.form.get("content", "").strip(),
-                request.form.get("button_text", "").strip(),
-                request.form.get("button_url", "").strip(),
-                request.form.get("scheduled_at", "").strip(),
-                request.form.get("status", "draft").strip(),
-                1 if request.form.get("pin") or request.form.get("pinned") else 0,
+                scheduled,
+                status,
+                1 if request.form.get("pin") else 0,
+                json.dumps(files),
+                json.dumps(buttons),
                 i
             ))
+
             db.commit()
+            flash("帖子修改成功")
             return redirect(url_for("posts"))
-        post = db.execute("SELECT * FROM posts WHERE id=?", (i,)).fetchone()
+
+        post = db.execute(
+            "SELECT * FROM posts WHERE id=?", (i,)
+        ).fetchone()
+
     if not post:
         return redirect(url_for("posts"))
-    return render_template("post_edit.html", post=post)
+
+    return render_template(
+        "post_edit.html",
+        post=post_record(post)
+    )
+
+
+@web.route("/posts/publish/<int:i>", methods=["POST"])
+@login_required
+def publish_post(i):
+    with conn() as db:
+        db.execute(
+            "UPDATE posts SET status='pending',send_error='' WHERE id=?",
+            (i,)
+        )
+        db.commit()
+
+    flash("已加入机器人发送队列")
+    return redirect(url_for("posts"))
 
 
 # =========================================================
-# Taxi orders and settings
+# Taxi orders
 # =========================================================
 @web.route("/taxi")
 @login_required
 def taxi():
     with conn() as db:
-        rows = db.execute("SELECT * FROM orders ORDER BY id DESC").fetchall()
+        rows = db.execute(
+            "SELECT * FROM orders ORDER BY id DESC"
+        ).fetchall()
+
     return render_template("taxi.html", orders=rows, rows=rows)
 
 
@@ -330,32 +619,56 @@ def taxi():
 @login_required
 def taxi_status(i):
     status = request.values.get("status", "处理中")
+
     with conn() as db:
-        db.execute("UPDATE orders SET status=? WHERE id=?", (status, i))
+        db.execute(
+            "UPDATE orders SET status=? WHERE id=?",
+            (status, i)
+        )
         db.commit()
+
     return redirect(url_for("taxi"))
 
 
+# =========================================================
+# Settings
+# =========================================================
 @web.route("/settings", methods=["GET", "POST"])
 @login_required
 def settings():
     if request.method == "POST":
-        for key in ("bot_name", "support_username", "channel_username",
-                    "admin_chat_id", "driver_group_id"):
+        for key in (
+            "bot_name",
+            "support_username",
+            "channel_username",
+            "admin_chat_id",
+            "driver_group_id"
+        ):
             save_setting(key, request.form.get(key, "").strip())
+
         flash("设置已保存")
         return redirect(url_for("settings"))
+
     values = {
-        key: setting(key) for key in (
-            "bot_name", "support_username", "channel_username",
-            "admin_chat_id", "driver_group_id"
+        key: setting(key)
+        for key in (
+            "bot_name",
+            "support_username",
+            "channel_username",
+            "admin_chat_id",
+            "driver_group_id"
         )
     }
-    return render_template("settings.html", settings=values, values=values)
+
+    return render_template(
+        "settings.html",
+        settings=values,
+        values=values
+    )
 
 
 # =========================================================
-# Telegram bot: Chinese / Myanmar menus and taxi requests
+# Telegram bot: Chinese / Myanmar
 # =========================================================
 TEXTS = {
     "zh": {
@@ -393,54 +706,99 @@ TEXTS = {
 
 def user_lang(user_id):
     with conn() as db:
-        row = db.execute("SELECT lang FROM users WHERE user_id=?", (user_id,)).fetchone()
+        row = db.execute(
+            "SELECT lang FROM users WHERE user_id=?", (user_id,)
+        ).fetchone()
+
     return row["lang"] if row else "zh"
 
 
 def save_user(update):
     user = update.effective_user
+
     if not user:
         return
+
     with conn() as db:
         db.execute("""
             INSERT INTO users(user_id,lang,username,full_name)
             VALUES(?,?,?,?)
             ON CONFLICT(user_id) DO UPDATE SET
-            username=excluded.username, full_name=excluded.full_name
+            username=excluded.username,
+            full_name=excluded.full_name
         """, (
-            user.id, "zh", user.username or "",
+            user.id,
+            "zh",
+            user.username or "",
             user.full_name or ""
         ))
+
         db.commit()
 
 
 def main_keyboard(lang):
     t = TEXTS[lang]
+
     keyboard = [
-        [InlineKeyboardButton(t["shopping"], callback_data="category:shopping"),
-         InlineKeyboardButton(t["hotel"], callback_data="category:hotel")],
-        [InlineKeyboardButton(t["fun"], callback_data="category:fun"),
-         InlineKeyboardButton(t["exchange"], callback_data="category:exchange")],
-        [InlineKeyboardButton(t["taxi"], callback_data="taxi")],
-        [InlineKeyboardButton(t["medical"], callback_data="category:medical"),
-         InlineKeyboardButton(t["car"], callback_data="category:car")],
-        [InlineKeyboardButton(t["support"], callback_data="support"),
-         InlineKeyboardButton(t["language"], callback_data="language")]
+        [
+            InlineKeyboardButton(
+                t["shopping"], callback_data="category:shopping"
+            ),
+            InlineKeyboardButton(
+                t["hotel"], callback_data="category:hotel"
+            )
+        ],
+        [
+            InlineKeyboardButton(
+                t["fun"], callback_data="category:fun"
+            ),
+            InlineKeyboardButton(
+                t["exchange"], callback_data="category:exchange"
+            )
+        ],
+        [
+            InlineKeyboardButton(
+                t["taxi"], callback_data="taxi"
+            )
+        ],
+        [
+            InlineKeyboardButton(
+                t["medical"], callback_data="category:medical"
+            ),
+            InlineKeyboardButton(
+                t["car"], callback_data="category:car"
+            )
+        ],
+        [
+            InlineKeyboardButton(
+                t["support"], callback_data="support"
+            ),
+            InlineKeyboardButton(
+                t["language"], callback_data="language"
+            )
+        ]
     ]
+
     return InlineKeyboardMarkup(keyboard)
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     save_user(update)
     lang = user_lang(update.effective_user.id)
+
     await update.message.reply_text(
-        TEXTS[lang]["welcome"], reply_markup=main_keyboard(lang)
+        TEXTS[lang]["welcome"],
+        reply_markup=main_keyboard(lang)
     )
 
 
-async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+async def button_handler(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
     query = update.callback_query
     await query.answer()
+
     user_id = query.from_user.id
     lang = user_lang(user_id)
     t = TEXTS[lang]
@@ -448,83 +806,314 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if data == "language":
         keyboard = InlineKeyboardMarkup([
-            [InlineKeyboardButton("中文", callback_data="lang:zh"),
-             InlineKeyboardButton("မြန်မာ", callback_data="lang:my")]
+            [
+                InlineKeyboardButton("中文", callback_data="lang:zh"),
+                InlineKeyboardButton("မြန်မာ", callback_data="lang:my")
+            ]
         ])
-        await query.edit_message_text("请选择语言 / ဘာသာစကားရွေးပါ", reply_markup=keyboard)
+
+        await query.edit_message_text(
+            "请选择语言 / ဘာသာစကားရွေးပါ",
+            reply_markup=keyboard
+        )
+
     elif data.startswith("lang:"):
         new_lang = data.split(":", 1)[1]
+
         if new_lang not in TEXTS:
             new_lang = "zh"
+
         with conn() as db:
-            db.execute("UPDATE users SET lang=? WHERE user_id=?", (new_lang, user_id))
+            db.execute(
+                "UPDATE users SET lang=? WHERE user_id=?",
+                (new_lang, user_id)
+            )
             db.commit()
+
         await query.edit_message_text(
-            TEXTS[new_lang]["welcome"], reply_markup=main_keyboard(new_lang)
+            TEXTS[new_lang]["welcome"],
+            reply_markup=main_keyboard(new_lang)
         )
+
     elif data == "taxi":
         context.user_data["waiting_taxi"] = True
         await query.message.reply_text(t["ask_taxi"])
+
     elif data == "support":
         support = setting("support_username")
+
         if support:
             await query.message.reply_text("客服：" + support)
         else:
             await query.message.reply_text(t["other"])
+
     elif data.startswith("category:"):
         await query.message.reply_text(t["other"])
 
 
-async def text_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+async def text_handler(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
     if not update.message or not update.effective_user:
         return
+
     if not context.user_data.get("waiting_taxi"):
         return
 
     user = update.effective_user
     message = update.message.text or ""
-    # Save the complete request so that no address or phone detail is lost.
+
     with conn() as db:
         db.execute("""
-            INSERT INTO orders(user_id,customer,pickup,destination,phone,status)
+            INSERT INTO orders(
+                user_id,customer,pickup,destination,phone,status
+            )
             VALUES(?,?,?,?,?,?)
         """, (
-            user.id, user.full_name or "", message, "", "", "待处理"
+            user.id,
+            user.full_name or "",
+            message,
+            "",
+            "",
+            "待处理"
         ))
-        order_id = db.execute("SELECT last_insert_rowid()").fetchone()[0]
+
+        order_id = db.execute(
+            "SELECT last_insert_rowid()"
+        ).fetchone()[0]
+
         db.commit()
 
     context.user_data["waiting_taxi"] = False
     lang = user_lang(user.id)
+
     await update.message.reply_text(TEXTS[lang]["received"])
 
     admin_chat_id = setting("admin_chat_id")
+
     if admin_chat_id:
         try:
             await context.bot.send_message(
                 chat_id=int(admin_chat_id),
-                text=f"新打车订单 #{order_id}\n用户：{user.full_name}\n"
-                     f"用户ID：{user.id}\n需求：{message}"
+                text=(
+                    f"新打车订单 #{order_id}\n"
+                    f"用户：{user.full_name}\n"
+                    f"用户ID：{user.id}\n"
+                    f"需求：{message}"
+                )
             )
         except Exception:
             logger.exception("Failed to notify admin about taxi order")
 
 
+# =========================================================
+# Scheduled post publisher
+# =========================================================
+async def publish_due_posts(bot):
+    while True:
+        try:
+            with conn() as db:
+                due = db.execute("""
+                    SELECT *
+                    FROM posts
+                    WHERE status IN ('pending','scheduled')
+                    AND (
+                        status='pending'
+                        OR (
+                            scheduled_at<>''
+                            AND datetime(scheduled_at)<=datetime('now')
+                        )
+                    )
+                    ORDER BY id
+                    LIMIT 10
+                """).fetchall()
+
+                for post in due:
+                    db.execute(
+                        "UPDATE posts SET status='sending' WHERE id=?",
+                        (post["id"],)
+                    )
+
+                db.commit()
+
+            for post in due:
+                try:
+                    buttons = json.loads(
+                        post["buttons_json"] or "[]"
+                    )
+
+                    markup = None
+
+                    if buttons:
+                        keyboard = [
+                            [
+                                InlineKeyboardButton(
+                                    b["text"], url=b["url"]
+                                )
+                                for b in buttons[i:i + 2]
+                            ]
+                            for i in range(0, len(buttons), 2)
+                        ]
+                        markup = InlineKeyboardMarkup(keyboard)
+
+                    with conn() as db:
+                        recipients = [
+                            r[0] for r in db.execute(
+                                "SELECT user_id FROM users"
+                            ).fetchall()
+                        ]
+
+                    media = json.loads(post["media_json"] or "[]")
+                    sent = 0
+
+                    for uid in recipients:
+                        try:
+                            if media:
+                                first = True
+
+                                for filename in media:
+                                    path = os.path.join(
+                                        UPLOAD_DIR, filename
+                                    )
+
+                                    if not os.path.isfile(path):
+                                        continue
+
+                                    ext = filename.rsplit(".", 1)[-1].lower()
+
+                                    caption = None
+
+                                    if first:
+                                        caption = (
+                                            post["title"] + "\n" +
+                                            (post["content"] or "")
+                                        ).strip()
+
+                                    with open(path, "rb") as media_file:
+                                        if ext in {"mp4", "mov", "m4v"}:
+                                            await bot.send_video(
+                                                chat_id=uid,
+                                                video=media_file,
+                                                caption=caption,
+                                                reply_markup=(
+                                                    markup if first else None
+                                                )
+                                            )
+                                        else:
+                                            await bot.send_photo(
+                                                chat_id=uid,
+                                                photo=media_file,
+                                                caption=caption,
+                                                reply_markup=(
+                                                    markup if first else None
+                                                )
+                                            )
+
+                                    first = False
+
+                                if first and (
+                                    post["title"] or post["content"]
+                                ):
+                                    await bot.send_message(
+                                        chat_id=uid,
+                                        text=(
+                                            post["title"] + "\n" +
+                                            (post["content"] or "")
+                                        ).strip(),
+                                        reply_markup=markup
+                                    )
+
+                            else:
+                                await bot.send_message(
+                                    chat_id=uid,
+                                    text=(
+                                        post["title"] + "\n" +
+                                        (post["content"] or "")
+                                    ).strip(),
+                                    reply_markup=markup
+                                )
+
+                            sent += 1
+
+                        except Exception as e:
+                            logger.warning(
+                                "Post %s failed for user %s: %s",
+                                post["id"], uid, e
+                            )
+
+                    with conn() as db:
+                        db.execute(
+                            "UPDATE posts SET status='published',"
+                            "send_error=? WHERE id=?",
+                            (
+                                f"成功发送 {sent}/{len(recipients)} 人",
+                                post["id"]
+                            )
+                        )
+                        db.commit()
+
+                except Exception as e:
+                    logger.exception("Post publish failed")
+
+                    with conn() as db:
+                        db.execute(
+                            "UPDATE posts SET status='failed',"
+                            "send_error=? WHERE id=?",
+                            (str(e)[:500], post["id"])
+                        )
+                        db.commit()
+
+        except Exception:
+            logger.exception("Scheduler loop error")
+
+        await asyncio.sleep(20)
+
+
+# =========================================================
+# Bot startup
+# =========================================================
 def run_bot():
     if not BOT_TOKEN:
-        logger.warning("BOT_TOKEN is empty; Telegram bot will not start.")
+        logger.warning(
+            "BOT_TOKEN is empty; Telegram bot will not start."
+        )
         return
 
     async def runner():
-        application = Application.builder().token(BOT_TOKEN).build()
-        application.add_handler(CommandHandler("start", start))
-        application.add_handler(CallbackQueryHandler(button_handler))
-        application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, text_handler))
+        application = (
+            Application.builder()
+            .token(BOT_TOKEN)
+            .build()
+        )
+
+        application.add_handler(
+            CommandHandler("start", start)
+        )
+
+        application.add_handler(
+            CallbackQueryHandler(button_handler)
+        )
+
+        application.add_handler(
+            MessageHandler(
+                filters.TEXT & ~filters.COMMAND,
+                text_handler
+            )
+        )
+
         await application.initialize()
         await application.start()
-        await application.updater.start_polling(drop_pending_updates=True)
+        await application.updater.start_polling(
+            drop_pending_updates=True
+        )
+
+        asyncio.create_task(
+            publish_due_posts(application.bot)
+        )
+
         logger.info("Telegram bot polling started")
-        # Keep the bot task alive in this background thread.
+
         await asyncio.Event().wait()
 
     try:
@@ -535,13 +1124,19 @@ def run_bot():
 
 def start_bot_thread():
     if BOT_TOKEN:
-        thread = threading.Thread(target=run_bot, daemon=True, name="telegram-bot")
+        thread = threading.Thread(
+            target=run_bot,
+            daemon=True,
+            name="telegram-bot"
+        )
         thread.start()
 
 
-# Start bot once when the web process imports this module.
 start_bot_thread()
 
 
 if __name__ == "__main__":
-    web.run(host="0.0.0.0", port=int(os.getenv("PORT", "5000")))
+    web.run(
+        host="0.0.0.0",
+        port=int(os.getenv("PORT", "5000"))
+    )
