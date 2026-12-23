@@ -1,0 +1,65 @@
+{% extends "base.html" %}
+
+{% block title %}帖子管理{% endblock %}
+
+{% block content %}
+
+<h2>帖子管理</h2>
+<p>查看和管理用户发布的信息。</p>
+
+<div class="card">
+    <h3>帖子列表</h3>
+
+    {% if posts %}
+    <table>
+        <thead>
+            <tr>
+                <th>编号</th>
+                <th>发布用户</th>
+                <th>帖子内容</th>
+                <th>发布时间</th>
+                <th>状态</th>
+            </tr>
+        </thead>
+
+        <tbody>
+            {% for post in posts %}
+            <tr>
+                <td>{{ post.id }}</td>
+                <td>{{ post.username or post.user_id }}</td>
+                <td>{{ post.content }}</td>
+                <td>{{ post.created_at }}</td>
+                <td>{{ post.status }}</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    {% else %}
+    <p>目前还没有帖子。</p>
+    {% endif %}
+</div>
+
+<style>
+.card {
+    background: white;
+    border: 1px solid #ddd;
+    border-radius: 10px;
+    padding: 20px;
+    margin-bottom: 20px;
+    overflow-x: auto;
+}
+
+table {
+    width: 100%;
+    border-collapse: collapse;
+    min-width: 650px;
+}
+
+th, td {
+    padding: 10px;
+    border-bottom: 1px solid #ddd;
+    text-align: left;
+}
+</style>
+
+{% endblock %}
