@@ -1,0 +1,25 @@
+
+{% extends "base.html" %}
+
+{% block title %}管理员登录 - 同城便民小助手{% endblock %}
+
+{% block content %}
+<div class="panel" style="max-width:420px;margin:60px auto;padding:28px;">
+    <h2 style="text-align:center;">同城便民小助手</h2>
+    <p style="text-align:center;color:#777;">管理员登录</p>
+
+    <form method="POST" action="/login">
+        <label>管理员密码</label>
+        <input
+            type="password"
+            name="password"
+            placeholder="请输入管理员密码"
+            required
+        >
+
+        <button type="submit" style="width:100%;">
+            登录后台
+        </button>
+    </form>
+</div>
+{% endblock %}
