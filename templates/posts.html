@@ -1,65 +1,177 @@
+
 {% extends "base.html" %}
 
-{% block title %}帖子管理{% endblock %}
+{% block title %}帖子管理 - 同城便民小助手{% endblock %}
 
 {% block content %}
+<div class="container">
+    <h2>帖子管理</h2>
 
-<h2>帖子管理</h2>
-<p>查看和管理用户发布的信息。</p>
+    <div class="card" style="padding:20px;margin-bottom:25px;">
+        <h3>发布新帖子</h3>
 
-<div class="card">
-    <h3>帖子列表</h3>
+        <form method="POST" action="/posts" enctype="multipart/form-data">
 
-    {% if posts %}
-    <table>
-        <thead>
-            <tr>
-                <th>编号</th>
-                <th>发布用户</th>
-                <th>帖子内容</th>
-                <th>发布时间</th>
-                <th>状态</th>
-            </tr>
-        </thead>
+            <label>帖子标题</label>
+            <input type="text" name="title" placeholder="请输入帖子标题">
 
-        <tbody>
-            {% for post in posts %}
-            <tr>
-                <td>{{ post.id }}</td>
-                <td>{{ post.username or post.user_id }}</td>
-                <td>{{ post.content }}</td>
-                <td>{{ post.created_at }}</td>
-                <td>{{ post.status }}</td>
-            </tr>
+            <label>帖子文案</label>
+            <textarea name="content" rows="6" placeholder="请输入帖子内容" required></textarea>
+
+            <label>添加图片和视频</label>
+            <input type="file" name="media" multiple accept="image/*,video/*">
+
+            <p style="font-size:13px;color:#888;">
+                可以一次选择多张图片和多个视频。
+            </p>
+
+            <hr>
+
+            <h3>帖子底部按钮</h3>
+
+            <div id="buttons-area">
+                <div class="post-button-row" style="border:1px solid #ddd;padding:12px;margin-bottom:10px;border-radius:8px;">
+                    <label>按钮文字</label>
+                    <input type="text" name="button_text[]" placeholder="例如：联系客服">
+
+                    <label>按钮类型</label>
+                    <select name="button_kind[]">
+                        <option value="url">网页链接</option>
+                        <option value="telegram">Telegram 用户名</option>
+                    </select>
+
+                    <label>链接或 Telegram 用户名</label>
+                    <input type="text" name="button_target[]" placeholder="https://example.com 或 @username">
+
+                    <button type="button" onclick="this.parentElement.remove()">删除此按钮</button>
+                </div>
+            </div>
+
+            <button type="button" onclick="addPostButton()">
+                + 添加底部按钮
+            </button>
+
+            <hr>
+
+            <h3>发布时间</h3>
+
+            <label>定时发布时间（不填写则立即发布）</label>
+            <input type="datetime-local" name="scheduled_at">
+
+            <input type="hidden" name="timezone_offset" id="timezone_offset">
+
+            <div style="margin:15px 0;">
+                <label style="display:block;">
+                    <input type="checkbox" name="pin" value="1">
+                    置顶帖子
+                </label>
+            </div>
+
+            <button type="submit" name="publish_now" value="1" class="btn btn-primary">
+                立即发布
+            </button>
+
+            <button type="submit" name="publish_now" value="0" class="btn">
+                保存为待发布
+            </button>
+
+        </form>
+    </div>
+
+    <div class="card" style="padding:20px;">
+        <h3>帖子列表</h3>
+
+        {% if posts %}
+            {% for p in posts %}
+            <div style="border-bottom:1px solid #ddd;padding:15px 0;">
+
+                <h3>{{ p.title or '未设置标题' }}</h3>
+
+                <p style="white-space:pre-wrap;">{{ p.content }}</p>
+
+                <p>
+                    发布时间：{{ p.scheduled_at or p.created_at or '未设置' }}
+                </p>
+
+                <p>
+                    发布状态：
+                    {% if p.status == 'published' %}
+                        <span style="color:green;">已发布</span>
+                    {% elif p.status == 'scheduled' %}
+                        <span style="color:#d97706;">定时发布</span>
+                    {% elif p.status == 'pending' %}
+                        <span style="color:#d97706;">待发布</span>
+                    {% elif p.status == 'failed' %}
+                        <span style="color:red;">发布失败</span>
+                    {% else %}
+                        {{ p.status }}
+                    {% endif %}
+                </p>
+
+                {% if p.send_error %}
+                <p style="color:red;">失败原因：{{ p.send_error }}</p>
+                {% endif %}
+
+                <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;">
+
+                    {% if p.status != 'published' %}
+                    <form method="POST" action="/posts/publish/{{ p.id }}">
+                        <button type="submit" class="btn btn-primary">
+                            立即发送
+                        </button>
+                    </form>
+                    {% endif %}
+
+                    <a href="/posts/edit/{{ p.id }}" class="btn">
+                        编辑
+                    </a>
+
+                    <form method="POST" action="/posts/delete/{{ p.id }}"
+                          onsubmit="return confirm('确定删除这条帖子吗？');">
+                        <button type="submit" class="btn btn-danger">
+                            删除
+                        </button>
+                    </form>
+
+                </div>
+
+            </div>
             {% endfor %}
-        </tbody>
-    </table>
-    {% else %}
-    <p>目前还没有帖子。</p>
-    {% endif %}
+        {% else %}
+            <p>目前还没有帖子。</p>
+        {% endif %}
+    </div>
 </div>
 
-<style>
-.card {
-    background: white;
-    border: 1px solid #ddd;
-    border-radius: 10px;
-    padding: 20px;
-    margin-bottom: 20px;
-    overflow-x: auto;
+<script>
+function addPostButton() {
+    const area = document.getElementById('buttons-area');
+
+    const div = document.createElement('div');
+    div.className = 'post-button-row';
+    div.style.cssText = 'border:1px solid #ddd;padding:12px;margin-bottom:10px;border-radius:8px;';
+
+    div.innerHTML = `
+        <label>按钮文字</label>
+        <input type="text" name="button_text[]" placeholder="例如：联系客服">
+
+        <label>按钮类型</label>
+        <select name="button_kind[]">
+            <option value="url">网页链接</option>
+            <option value="telegram">Telegram 用户名</option>
+        </select>
+
+        <label>链接或 Telegram 用户名</label>
+        <input type="text" name="button_target[]" placeholder="https://example.com 或 @username">
+
+        <button type="button" onclick="this.parentElement.remove()">删除此按钮</button>
+    `;
+
+    area.appendChild(div);
 }
 
-table {
-    width: 100%;
-    border-collapse: collapse;
-    min-width: 650px;
-}
-
-th, td {
-    padding: 10px;
-    border-bottom: 1px solid #ddd;
-    text-align: left;
-}
-</style>
+document.getElementById('timezone_offset').value =
+    new Date().getTimezoneOffset();
+</script>
 
 {% endblock %}
