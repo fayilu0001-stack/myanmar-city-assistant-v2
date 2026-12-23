@@ -1,0 +1,104 @@
+{% extends "base.html" %}
+
+{% block title %}城市管理{% endblock %}
+
+{% block content %}
+
+<h2>城市管理</h2>
+<p>在这里查看和管理便民小助手开放的城市。</p>
+
+<div class="card">
+    <h3>添加城市</h3>
+
+    <form method="POST" action="/cities">
+        <label>城市名称</label>
+        <input
+            type="text"
+            name="name"
+            placeholder="请输入城市名称"
+            required
+        >
+
+        <label>城市介绍</label>
+        <textarea
+            name="description"
+            placeholder="请输入城市介绍"
+        ></textarea>
+
+        <button type="submit">添加城市</button>
+    </form>
+</div>
+
+<div class="card">
+    <h3>城市列表</h3>
+
+    {% if cities %}
+    <table>
+        <thead>
+            <tr>
+                <th>编号</th>
+                <th>城市名称</th>
+                <th>城市介绍</th>
+            </tr>
+        </thead>
+
+        <tbody>
+            {% for city in cities %}
+            <tr>
+                <td>{{ city.id }}</td>
+                <td>{{ city.name }}</td>
+                <td>{{ city.description }}</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    {% else %}
+    <p>目前还没有城市资料。</p>
+    {% endif %}
+</div>
+
+<style>
+.card {
+    background: white;
+    border: 1px solid #ddd;
+    border-radius: 10px;
+    padding: 20px;
+    margin-bottom: 20px;
+}
+
+input, textarea {
+    display: block;
+    width: 100%;
+    box-sizing: border-box;
+    padding: 10px;
+    margin: 10px 0 15px;
+    border: 1px solid #ccc;
+    border-radius: 6px;
+}
+
+textarea {
+    min-height: 80px;
+}
+
+button {
+    padding: 10px 20px;
+    border: 0;
+    border-radius: 6px;
+    background: #1769aa;
+    color: white;
+    cursor: pointer;
+}
+
+table {
+    width: 100%;
+    border-collapse: collapse;
+}
+
+th, td {
+    padding: 10px;
+    border-bottom: 1px solid #ddd;
+    text-align: left;
+}
+</style>
+
+{% endblock %}
