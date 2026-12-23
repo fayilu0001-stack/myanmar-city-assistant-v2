@@ -1,0 +1,66 @@
+{% extends "base.html" %}
+
+{% block title %}编辑帖子{% endblock %}
+
+{% block content %}
+
+<h2>编辑帖子</h2>
+
+<div class="card">
+    <form method="POST">
+
+        <label>帖子内容</label>
+        <textarea name="content" required>{{ post.content }}</textarea>
+
+        <label>帖子状态</label>
+        <select name="status">
+            <option value="pending" {% if post.status == 'pending' %}selected{% endif %}>待审核</option>
+            <option value="approved" {% if post.status == 'approved' %}selected{% endif %}>已通过</option>
+            <option value="rejected" {% if post.status == 'rejected' %}selected{% endif %}>已拒绝</option>
+        </select>
+
+        <button type="submit">保存修改</button>
+        <a href="/posts">返回帖子列表</a>
+
+    </form>
+</div>
+
+<style>
+.card {
+    background: white;
+    border: 1px solid #ddd;
+    border-radius: 10px;
+    padding: 20px;
+}
+
+label {
+    display: block;
+    margin-top: 15px;
+}
+
+textarea, select {
+    display: block;
+    width: 100%;
+    box-sizing: border-box;
+    padding: 10px;
+    margin-top: 8px;
+    border: 1px solid #ccc;
+    border-radius: 6px;
+}
+
+textarea {
+    min-height: 150px;
+}
+
+button {
+    margin-top: 20px;
+    padding: 10px 20px;
+    border: 0;
+    border-radius: 6px;
+    background: #1769aa;
+    color: white;
+    cursor: pointer;
+}
+</style>
+
+{% endblock %}
