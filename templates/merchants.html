@@ -1,0 +1,108 @@
+{% extends "base.html" %}
+
+{% block title %}商家管理{% endblock %}
+
+{% block content %}
+
+<h2>商家管理</h2>
+<p>管理平台入驻商家的资料。</p>
+
+<div class="card">
+    <h3>添加商家</h3>
+
+    <form method="POST" action="/merchants">
+        <label>商家名称</label>
+        <input type="text" name="name" placeholder="请输入商家名称" required>
+
+        <label>所属城市</label>
+        <input type="text" name="city" placeholder="请输入城市名称">
+
+        <label>联系电话</label>
+        <input type="text" name="phone" placeholder="请输入联系电话">
+
+        <label>商家地址</label>
+        <input type="text" name="address" placeholder="请输入商家地址">
+
+        <label>商家介绍</label>
+        <textarea name="description" placeholder="请输入商家介绍"></textarea>
+
+        <button type="submit">添加商家</button>
+    </form>
+</div>
+
+<div class="card">
+    <h3>商家列表</h3>
+
+    {% if merchants %}
+    <table>
+        <thead>
+            <tr>
+                <th>编号</th>
+                <th>商家名称</th>
+                <th>城市</th>
+                <th>联系电话</th>
+                <th>地址</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for merchant in merchants %}
+            <tr>
+                <td>{{ merchant.id }}</td>
+                <td>{{ merchant.name }}</td>
+                <td>{{ merchant.city }}</td>
+                <td>{{ merchant.phone }}</td>
+                <td>{{ merchant.address }}</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    {% else %}
+    <p>目前还没有商家资料。</p>
+    {% endif %}
+</div>
+
+<style>
+.card {
+    background: white;
+    border: 1px solid #ddd;
+    border-radius: 10px;
+    padding: 20px;
+    margin-bottom: 20px;
+}
+
+input, textarea {
+    display: block;
+    width: 100%;
+    box-sizing: border-box;
+    padding: 10px;
+    margin: 10px 0 15px;
+    border: 1px solid #ccc;
+    border-radius: 6px;
+}
+
+textarea {
+    min-height: 80px;
+}
+
+button {
+    padding: 10px 20px;
+    border: 0;
+    border-radius: 6px;
+    background: #1769aa;
+    color: white;
+    cursor: pointer;
+}
+
+table {
+    width: 100%;
+    border-collapse: collapse;
+}
+
+th, td {
+    padding: 10px;
+    border-bottom: 1px solid #ddd;
+    text-align: left;
+}
+</style>
+
+{% endblock %}
