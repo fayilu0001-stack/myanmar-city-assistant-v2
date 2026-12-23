@@ -1,66 +1,190 @@
+
 {% extends "base.html" %}
 
-{% block title %}编辑帖子{% endblock %}
+{% block title %}编辑帖子 - 同城便民小助手{% endblock %}
 
 {% block content %}
+<div class="container">
+    <h2>编辑帖子</h2>
 
-<h2>编辑帖子</h2>
+    <div class="card" style="padding:20px;">
 
-<div class="card">
-    <form method="POST">
+        <form method="POST"
+              action="/posts/edit/{{ post.id }}"
+              enctype="multipart/form-data">
 
-        <label>帖子内容</label>
-        <textarea name="content" required>{{ post.content }}</textarea>
+            <label>帖子标题</label>
+            <input type="text"
+                   name="title"
+                   value="{{ post.title or '' }}"
+                   placeholder="请输入帖子标题">
 
-        <label>帖子状态</label>
-        <select name="status">
-            <option value="pending" {% if post.status == 'pending' %}selected{% endif %}>待审核</option>
-            <option value="approved" {% if post.status == 'approved' %}selected{% endif %}>已通过</option>
-            <option value="rejected" {% if post.status == 'rejected' %}selected{% endif %}>已拒绝</option>
-        </select>
+            <label>帖子文案</label>
+            <textarea name="content"
+                      rows="6"
+                      required>{{ post.content or '' }}</textarea>
 
-        <button type="submit">保存修改</button>
-        <a href="/posts">返回帖子列表</a>
+            <hr>
 
-    </form>
+            <h3>已上传的图片和视频</h3>
+
+            {% if post.media %}
+            <div style="display:flex;flex-wrap:wrap;gap:10px;">
+                {% for filename in post.media %}
+                    {% set ext = filename.rsplit('.', 1)[-1].lower() %}
+                    {% if ext in ['mp4','mov','webm','m4v'] %}
+                    <video controls style="width:220px;max-width:100%;">
+                        <source src="{{ url_for('uploaded_media', filename=filename) }}">
+                    </video>
+                    {% else %}
+                    <img
+                        src="{{ url_for('uploaded_media', filename=filename) }}"
+                        style="width:150px;height:120px;object-fit:cover;border-radius:8px;"
+                    >
+                    {% endif %}
+                {% endfor %}
+            </div>
+            {% else %}
+            <p>目前没有上传媒体。</p>
+            {% endif %}
+
+            <label>继续添加图片或视频</label>
+            <input type="file"
+                   name="media"
+                   multiple
+                   accept="image/*,video/*">
+
+            <p style="font-size:13px;color:#888;">
+                新上传的媒体会追加到原有媒体后面。
+            </p>
+
+            <hr>
+
+            <h3>帖子底部按钮</h3>
+
+            <div id="buttons-area">
+                {% for b in post.buttons %}
+                <div style="border:1px solid #ddd;padding:12px;margin-bottom:10px;border-radius:8px;">
+
+                    <label>按钮文字</label>
+                    <input type="text"
+                           name="button_text[]"
+                           value="{{ b.text }}"
+                           placeholder="例如：联系客服">
+
+                    <label>按钮类型</label>
+                    <select name="button_kind[]">
+                        <option value="url">网页链接</option>
+                        <option value="username">Telegram 用户名</option>
+                    </select>
+
+                    <label>链接或 Telegram 用户名</label>
+                    <input type="text"
+                           name="button_target[]"
+                           value="{{ b.url }}"
+                           placeholder="网页链接或 Telegram 用户名">
+
+                    <button type="button"
+                            onclick="this.parentElement.remove()">
+                        删除此按钮
+                    </button>
+                </div>
+                {% endfor %}
+
+                {% if not post.buttons %}
+                <div style="border:1px solid #ddd;padding:12px;margin-bottom:10px;border-radius:8px;">
+                    <label>按钮文字</label>
+                    <input type="text" name="button_text[]" placeholder="例如：联系客服">
+
+                    <label>按钮类型</label>
+                    <select name="button_kind[]">
+                        <option value="url">网页链接</option>
+                        <option value="username">Telegram 用户名</option>
+                    </select>
+
+                    <label>链接或 Telegram 用户名</label>
+                    <input type="text" name="button_target[]" placeholder="网页链接或 Telegram 用户名">
+
+                    <button type="button" onclick="this.parentElement.remove()">删除此按钮</button>
+                </div>
+                {% endif %}
+            </div>
+
+            <button type="button" onclick="addPostButton()">
+                + 添加底部按钮
+            </button>
+
+            <hr>
+
+            <h3>发布时间</h3>
+
+            <label>定时发布时间</label>
+            <input type="datetime-local"
+                   name="scheduled_at"
+                   value="{{ (post.scheduled_at or '')[:16] }}">
+
+            <input type="hidden"
+                   name="timezone_offset"
+                   id="timezone_offset">
+
+            <label style="display:block;margin-top:15px;">
+                <input type="checkbox"
+                       name="pin"
+                       value="1"
+                       {% if post.pinned %}checked{% endif %}>
+                置顶帖子
+            </label>
+
+            <label>帖子状态</label>
+            <select name="status">
+                <option value="draft" {% if post.status == 'draft' %}selected{% endif %}>草稿</option>
+                <option value="scheduled" {% if post.status == 'scheduled' %}selected{% endif %}>定时发布</option>
+                <option value="pending" {% if post.status == 'pending' %}selected{% endif %}>等待发送</option>
+            </select>
+
+            <div style="margin-top:20px;display:flex;gap:10px;flex-wrap:wrap;">
+                <button type="submit" class="btn btn-primary">
+                    保存修改
+                </button>
+
+                <a href="/posts" class="btn">
+                    返回帖子列表
+                </a>
+            </div>
+
+        </form>
+    </div>
 </div>
 
-<style>
-.card {
-    background: white;
-    border: 1px solid #ddd;
-    border-radius: 10px;
-    padding: 20px;
+<script>
+function addPostButton() {
+    const area = document.getElementById('buttons-area');
+
+    const div = document.createElement('div');
+    div.style.cssText =
+        'border:1px solid #ddd;padding:12px;margin-bottom:10px;border-radius:8px;';
+
+    div.innerHTML = `
+        <label>按钮文字</label>
+        <input type="text" name="button_text[]" placeholder="例如：联系客服">
+
+        <label>按钮类型</label>
+        <select name="button_kind[]">
+            <option value="url">网页链接</option>
+            <option value="username">Telegram 用户名</option>
+        </select>
+
+        <label>链接或 Telegram 用户名</label>
+        <input type="text" name="button_target[]" placeholder="网页链接或 Telegram 用户名">
+
+        <button type="button" onclick="this.parentElement.remove()">删除此按钮</button>
+    `;
+
+    area.appendChild(div);
 }
 
-label {
-    display: block;
-    margin-top: 15px;
-}
-
-textarea, select {
-    display: block;
-    width: 100%;
-    box-sizing: border-box;
-    padding: 10px;
-    margin-top: 8px;
-    border: 1px solid #ccc;
-    border-radius: 6px;
-}
-
-textarea {
-    min-height: 150px;
-}
-
-button {
-    margin-top: 20px;
-    padding: 10px 20px;
-    border: 0;
-    border-radius: 6px;
-    background: #1769aa;
-    color: white;
-    cursor: pointer;
-}
-</style>
+document.getElementById('timezone_offset').value =
+    new Date().getTimezoneOffset();
+</script>
 
 {% endblock %}
