@@ -1,0 +1,37 @@
+
+{% extends "base.html" %}
+
+{% block title %}司机管理 - 同城便民小助手{% endblock %}
+
+{% block content %}
+<div class="panel" style="max-width:900px;margin:20px auto;padding:24px;">
+    <h2>司机管理</h2>
+
+    <form method="POST" action="/drivers">
+        <p>司机 Telegram 用户名（不需要 @）</p>
+        <input name="username" placeholder="例如 driver123" required>
+
+        <p>司机姓名</p>
+        <input name="name" placeholder="司机姓名" required>
+
+        <p>联系电话</p>
+        <input name="phone" placeholder="联系电话" required>
+
+        <button type="submit">添加授权司机</button>
+    </form>
+
+    <hr>
+    <h3>司机列表</h3>
+
+    {% for driver in drivers %}
+    <div style="padding:12px;border-bottom:1px solid #ddd;">
+        <strong>{{ driver.name }}</strong><br>
+        Telegram：@{{ driver.username or '' }}<br>
+        电话：{{ driver.phone }}<br>
+        状态：{{ '已授权' if driver.authorized else '已停用' }}
+    </div>
+    {% else %}
+    <p>暂时没有授权司机</p>
+    {% endfor %}
+</div>
+{% endblock %}
