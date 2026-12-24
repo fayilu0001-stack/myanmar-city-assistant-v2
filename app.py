@@ -677,6 +677,7 @@ TEXTS = {
         "welcome": "欢迎使用同城便民小助手！请选择需要的服务：",
         "taxi": "🚕 打车",
         "shopping": "🛍 购物",
+        "supermarket": "🛒 超市",
         "hotel": "🏨 酒店",
         "fun": "🎮 娱乐",
         "exchange": "💱 换汇",
@@ -686,12 +687,15 @@ TEXTS = {
         "language": "🌐 切换语言",
         "ask_taxi": "请发送上车地点、目的地和联系电话（可一起发送）。",
         "received": "已收到打车需求，客服会尽快联系你。",
-        "other": "该服务正在整理资料，请稍后再试。"
+        "other": "该服务正在整理资料，请稍后再试。",
+        "no_merchants": "这个分类暂时还没有商家资料。",
+        "merchant_title": "以下是已入驻商家："
     },
     "my": {
         "welcome": "မြို့တွင်းဝန်ဆောင်မှု အကူအညီမှ ကြိုဆိုပါတယ်။ ဝန်ဆောင်မှုကို ရွေးချယ်ပါ။",
         "taxi": "🚕 တက္ကစီ",
         "shopping": "🛍 ဈေးဝယ်",
+        "supermarket": "🛒 စူပါမားကတ်",
         "hotel": "🏨 ဟိုတယ်",
         "fun": "🎮 ဖျော်ဖြေရေး",
         "exchange": "💱 ငွေလဲ",
@@ -701,7 +705,9 @@ TEXTS = {
         "language": "🌐 ဘာသာစကားပြောင်းရန်",
         "ask_taxi": "တက်မည့်နေရာ၊ သွားမည့်နေရာနှင့် ဖုန်းနံပါတ်ကို ပို့ပေးပါ။",
         "received": "တက္ကစီတောင်းဆိုမှုကို လက်ခံရရှိပါပြီ။ ဝန်ထမ်းမှ ဆက်သွယ်ပါမည်။",
-        "other": "ဤဝန်ဆောင်မှုအချက်အလက်ကို ပြင်ဆင်နေပါသည်။"
+        "other": "ဤဝန်ဆောင်မှုအချက်အလက်ကို ပြင်ဆင်နေပါသည်။",
+        "no_merchants": "ဤအမျိုးအစားတွင် ဆိုင်အချက်အလက် မရှိသေးပါ။",
+        "merchant_title": "စာရင်းသွင်းထားသော ဆိုင်များ："
     }
 }
 
@@ -742,10 +748,10 @@ def main_keyboard(lang):
     """Persistent service menu shown below Telegram's message input."""
     t = TEXTS[lang]
     keyboard = [
-        [KeyboardButton(t["shopping"]), KeyboardButton(t["hotel"])],
-        [KeyboardButton(t["fun"]), KeyboardButton(t["exchange"])],
-        [KeyboardButton(t["taxi"])],
-        [KeyboardButton(t["medical"]), KeyboardButton(t["car"])],
+        [KeyboardButton(t["shopping"]), KeyboardButton(t["supermarket"])],
+        [KeyboardButton(t["hotel"]), KeyboardButton(t["fun"])],
+        [KeyboardButton(t["exchange"]), KeyboardButton(t["medical"])],
+        [KeyboardButton(t["car"]), KeyboardButton(t["taxi"])],
         [KeyboardButton(t["support"]), KeyboardButton(t["language"])],
     ]
     return ReplyKeyboardMarkup(
@@ -825,6 +831,96 @@ async def button_handler(
         await query.message.reply_text(t["other"])
 
 
+def normalize_category(value):
+    """Normalize admin-entered category labels for reliable matching."""
+    value = (value or "").strip().lower()
+    for char in "🛍🛒🏨🎮💱💊🚗🚕️️":
+        value = value.replace(char, "")
+    for char in " 	-_／/、,，。:：()（）【】[]":
+        value = value.replace(char, "")
+    return value
+
+
+CATEGORY_ALIASES = {
+    "shopping": {"购物", "购物店", "商店", "零售", "ဈေးဝယ်"},
+    "supermarket": {"超市", "超市便利店", "便利店", "စူပါမားကတ်"},
+    "hotel": {"酒店", "宾馆", "旅馆", "住宿", "ဟိုတယ်"},
+    "fun": {"娱乐", "休闲娱乐", "ktv", "游戏", "ဖျော်ဖြေရေး"},
+    "exchange": {"换汇", "换钱", "兑换", "ငွေလဲ"},
+    "medical": {"医药", "药店", "医院", "诊所", "ဆေးဝါး"},
+    "car": {"车行", "汽车", "租车", "修车", "ကား"},
+}
+
+
+def merchant_matches_category(category, key):
+    normalized = normalize_category(category)
+    aliases = {normalize_category(x) for x in CATEGORY_ALIASES[key]}
+    aliases.add(normalize_category(TEXTS["zh"][key]))
+    aliases.add(normalize_category(TEXTS["my"][key]))
+    return normalized in aliases
+
+
+async def send_category_merchants(update, context, category_key, lang):
+    """Read matching merchants and send their text and uploaded media."""
+    with conn() as db:
+        rows = db.execute("""
+            SELECT m.*, c.name AS city_name
+            FROM merchants m
+            LEFT JOIN cities c ON c.id=m.city_id
+            ORDER BY m.id DESC
+        """).fetchall()
+
+    merchants = [r for r in rows if merchant_matches_category(r["category"], category_key)]
+    if not merchants:
+        await update.message.reply_text(
+            TEXTS[lang]["no_merchants"],
+            reply_markup=main_keyboard(lang)
+        )
+        return
+
+    await update.message.reply_text(
+        TEXTS[lang]["merchant_title"],
+        reply_markup=main_keyboard(lang)
+    )
+
+    for merchant in merchants[:20]:
+        lines = [f"🏪 {merchant['name']}"]
+        if merchant["city_name"]:
+            lines.append(f"📍 城市：{merchant['city_name']}")
+        if merchant["address"]:
+            lines.append(f"📌 地址：{merchant['address']}")
+        if merchant["phone"]:
+            lines.append(f"☎️ 电话：{merchant['phone']}")
+        if merchant["description"]:
+            lines.append(f"📝 介绍：{merchant['description']}")
+        await update.message.reply_text("\n".join(lines))
+
+        try:
+            media_names = json.loads(merchant["media_json"] or "[]")
+        except (TypeError, ValueError):
+            media_names = []
+
+        for filename in media_names[:5]:
+            path = os.path.join(UPLOAD_DIR, os.path.basename(filename))
+            if not os.path.isfile(path):
+                continue
+            ext = path.rsplit(".", 1)[-1].lower()
+            try:
+                with open(path, "rb") as media_file:
+                    if ext in {"mp4", "mov", "m4v"}:
+                        await context.bot.send_video(
+                            chat_id=update.effective_chat.id,
+                            video=media_file
+                        )
+                    else:
+                        await context.bot.send_photo(
+                            chat_id=update.effective_chat.id,
+                            photo=media_file
+                        )
+            except Exception:
+                logger.exception("Failed to send merchant media: %s", filename)
+
+
 async def text_handler(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE
@@ -883,12 +979,18 @@ async def text_handler(
         )
         return
 
-    category_keys = ("shopping", "hotel", "fun", "exchange", "medical", "car")
-    if message in [t[k] for k in category_keys]:
+    category_keys = (
+        "shopping", "supermarket", "hotel", "fun",
+        "exchange", "medical", "car"
+    )
+    selected_category = next(
+        (key for key in category_keys if message == t[key]),
+        None
+    )
+    if selected_category:
         context.user_data["waiting_taxi"] = False
-        await update.message.reply_text(
-            t["other"],
-            reply_markup=main_keyboard(lang)
+        await send_category_merchants(
+            update, context, selected_category, lang
         )
         return
 
