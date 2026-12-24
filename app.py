@@ -881,12 +881,17 @@ async def button_handler(
             await query.message.reply_text("请先获得司机授权并上线接单。")
             return
         with conn() as db:
-            cur = db.execute("UPDATE orders SET status='已接单',driver_user_id=?,driver_name=?,accepted_at=? WHERE id=? AND status='待接单' AND driver_user_id IS NULL", (user_id, driver["name"] or query.from_user.full_name, datetime.now().strftime("%Y-%m-%d %H:%M:%S"), order_id))
+            cur = db.execute("UPDATE orders SET status='已接单',driver_user_id=?,driver_name=?,accepted_at=? WHERE id=? AND status='待处理' AND driver_user_id IS NULL", (user_id, driver["name"] or query.from_user.full_name, datetime.now().strftime("%Y-%m-%d %H:%M:%S"), order_id))
             won = cur.rowcount == 1
             order = db.execute("SELECT * FROM orders WHERE id=?", (order_id,)).fetchone()
             db.commit()
         if not won:
-            await query.message.reply_text("订单已被其他司机抢走。")
+            if order is None:
+                await query.message.reply_text("订单不存在或已被删除。")
+            elif order["driver_user_id"] is not None:
+                await query.message.reply_text("这笔订单已被其他司机接走。")
+            else:
+                await query.message.reply_text("订单暂时无法接单，请刷新「我的订单」后重试。")
             return
         await query.message.reply_text(f"抢单成功！订单 #{order_id}\n乘客电话：{order['phone']}\n乘客 Telegram ID：{order['user_id']}")
         try:
