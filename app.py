@@ -689,7 +689,13 @@ TEXTS = {
         "received": "已收到打车需求，客服会尽快联系你。",
         "other": "该服务正在整理资料，请稍后再试。",
         "no_merchants": "这个分类暂时还没有商家资料。",
-        "merchant_title": "以下是已入驻商家："
+        "merchant_title": "以下是已入驻商家：",
+        "category": "分类",
+        "next_page": "下一页",
+        "prev_page": "上一页",
+        "back_menu": "返回主菜单",
+        "choose_category": "请选择要查看的分类：",
+        "merchant_detail": "商家详情"
     },
     "my": {
         "welcome": "မြို့တွင်းဝန်ဆောင်မှု အကူအညီမှ ကြိုဆိုပါတယ်။ ဝန်ဆောင်မှုကို ရွေးချယ်ပါ။",
@@ -707,7 +713,13 @@ TEXTS = {
         "received": "တက္ကစီတောင်းဆိုမှုကို လက်ခံရရှိပါပြီ။ ဝန်ထမ်းမှ ဆက်သွယ်ပါမည်။",
         "other": "ဤဝန်ဆောင်မှုအချက်အလက်ကို ပြင်ဆင်နေပါသည်။",
         "no_merchants": "ဤအမျိုးအစားတွင် ဆိုင်အချက်အလက် မရှိသေးပါ။",
-        "merchant_title": "စာရင်းသွင်းထားသော ဆိုင်များ："
+        "merchant_title": "စာရင်းသွင်းထားသော ဆိုင်များ：",
+        "category": "အမျိုးအစား",
+        "next_page": "နောက်စာမျက်နှာ",
+        "prev_page": "ယခင်စာမျက်နှာ",
+        "back_menu": "ပင်မမီနူးသို့ ပြန်ရန်",
+        "choose_category": "ကြည့်ရှုမည့် အမျိုးအစားကို ရွေးပါ：",
+        "merchant_detail": "ဆိုင်အသေးစိတ်"
     }
 }
 
@@ -860,8 +872,30 @@ def merchant_matches_category(category, key):
     return normalized in aliases
 
 
-async def send_category_merchants(update, context, category_key, lang):
-    """Read matching merchants and send their text and uploaded media."""
+def merchant_page_keyboard(lang, page, total):
+    """Number pad and page controls, matching the requested Telegram layout."""
+    t = TEXTS[lang]
+    keyboard = []
+    for first in range(1, 21, 7):
+        keyboard.append([
+            KeyboardButton(str(n))
+            for n in range(first, min(first + 7, 21))
+        ])
+
+    navigation = [KeyboardButton(t["category"])]
+    if page > 0:
+        navigation.append(KeyboardButton(t["prev_page"]))
+    if (page + 1) * 20 < total:
+        navigation.append(KeyboardButton(t["next_page"]))
+    keyboard.append(navigation)
+    keyboard.append([KeyboardButton(t["back_menu"])])
+    return ReplyKeyboardMarkup(
+        keyboard, resize_keyboard=True, is_persistent=True,
+        one_time_keyboard=False
+    )
+
+
+def get_category_merchants(category_key):
     with conn() as db:
         rows = db.execute("""
             SELECT m.*, c.name AS city_name
@@ -869,56 +903,89 @@ async def send_category_merchants(update, context, category_key, lang):
             LEFT JOIN cities c ON c.id=m.city_id
             ORDER BY m.id DESC
         """).fetchall()
+    return [r for r in rows if merchant_matches_category(r["category"], category_key)]
 
-    merchants = [r for r in rows if merchant_matches_category(r["category"], category_key)]
+
+async def show_merchant_page(update, context, lang, page=0):
+    category_key = context.user_data.get("merchant_category")
+    if not category_key:
+        return
+    merchants = get_category_merchants(category_key)
     if not merchants:
         await update.message.reply_text(
-            TEXTS[lang]["no_merchants"],
-            reply_markup=main_keyboard(lang)
+            TEXTS[lang]["no_merchants"], reply_markup=main_keyboard(lang)
         )
+        context.user_data.pop("merchant_ids", None)
         return
 
+    page_size = 20
+    total_pages = (len(merchants) + page_size - 1) // page_size
+    page = max(0, min(page, total_pages - 1))
+    selected = merchants[page * page_size:(page + 1) * page_size]
+    context.user_data["merchant_ids"] = [int(row["id"]) for row in selected]
+    context.user_data["merchant_page"] = page
+
+    category_name = TEXTS[lang][category_key]
+    lines = [f"{category_name}｜{len(merchants)} 家商家｜第 {page + 1}/{total_pages} 页", ""]
+    for index, merchant in enumerate(selected, 1):
+        city = f"（{merchant['city_name']}）" if merchant["city_name"] else ""
+        lines.append(f"{index}. {merchant['name']}{city}")
+    lines.extend(["", "提示：点击下面的数字查看商家详情。"])
     await update.message.reply_text(
-        TEXTS[lang]["merchant_title"],
-        reply_markup=main_keyboard(lang)
+        "\n".join(lines),
+        reply_markup=merchant_page_keyboard(lang, page, len(merchants))
     )
 
-    for merchant in merchants[:20]:
-        lines = [f"🏪 {merchant['name']}"]
-        if merchant["city_name"]:
-            lines.append(f"📍 城市：{merchant['city_name']}")
-        if merchant["address"]:
-            lines.append(f"📌 地址：{merchant['address']}")
-        if merchant["phone"]:
-            lines.append(f"☎️ 电话：{merchant['phone']}")
-        if merchant["description"]:
-            lines.append(f"📝 介绍：{merchant['description']}")
-        await update.message.reply_text("\n".join(lines))
 
+async def send_merchant_detail(update, context, merchant_id, lang):
+    with conn() as db:
+        merchant = db.execute("""
+            SELECT m.*, c.name AS city_name
+            FROM merchants m
+            LEFT JOIN cities c ON c.id=m.city_id
+            WHERE m.id=?
+        """, (merchant_id,)).fetchone()
+    if not merchant:
+        await update.message.reply_text("该商家资料已不存在。")
+        return
+
+    lines = [f"🏪 {merchant['name']}"]
+    if merchant["city_name"]:
+        lines.append(f"📍 城市：{merchant['city_name']}")
+    if merchant["address"]:
+        lines.append(f"📌 地址：{merchant['address']}")
+    if merchant["phone"]:
+        lines.append(f"☎️ 电话：{merchant['phone']}")
+    if merchant["description"]:
+        lines.append(f"📝 介绍：{merchant['description']}")
+    await update.message.reply_text("\n".join(lines))
+
+    try:
+        media_names = json.loads(merchant["media_json"] or "[]")
+    except (TypeError, ValueError):
+        media_names = []
+    for filename in media_names[:5]:
+        path = os.path.join(UPLOAD_DIR, os.path.basename(filename))
+        if not os.path.isfile(path):
+            continue
+        ext = path.rsplit(".", 1)[-1].lower()
         try:
-            media_names = json.loads(merchant["media_json"] or "[]")
-        except (TypeError, ValueError):
-            media_names = []
+            with open(path, "rb") as media_file:
+                if ext in {"mp4", "mov", "m4v"}:
+                    await context.bot.send_video(
+                        chat_id=update.effective_chat.id, video=media_file
+                    )
+                else:
+                    await context.bot.send_photo(
+                        chat_id=update.effective_chat.id, photo=media_file
+                    )
+        except Exception:
+            logger.exception("Failed to send merchant media: %s", filename)
 
-        for filename in media_names[:5]:
-            path = os.path.join(UPLOAD_DIR, os.path.basename(filename))
-            if not os.path.isfile(path):
-                continue
-            ext = path.rsplit(".", 1)[-1].lower()
-            try:
-                with open(path, "rb") as media_file:
-                    if ext in {"mp4", "mov", "m4v"}:
-                        await context.bot.send_video(
-                            chat_id=update.effective_chat.id,
-                            video=media_file
-                        )
-                    else:
-                        await context.bot.send_photo(
-                            chat_id=update.effective_chat.id,
-                            photo=media_file
-                        )
-            except Exception:
-                logger.exception("Failed to send merchant media: %s", filename)
+
+async def send_category_merchants(update, context, category_key, lang):
+    context.user_data["merchant_category"] = category_key
+    await show_merchant_page(update, context, lang, page=0)
 
 
 async def text_handler(
@@ -932,6 +999,42 @@ async def text_handler(
     message = (update.message.text or "").strip()
     lang = user_lang(user.id)
     t = TEXTS[lang]
+
+    # Number-pad selection opens the matching merchant detail from this page.
+    merchant_ids = context.user_data.get("merchant_ids", [])
+    if message.isdigit() and merchant_ids:
+        choice = int(message)
+        if 1 <= choice <= len(merchant_ids):
+            await send_merchant_detail(update, context, merchant_ids[choice - 1], lang)
+            return
+
+    if message == t["next_page"] and context.user_data.get("merchant_category"):
+        await show_merchant_page(
+            update, context, lang,
+            page=context.user_data.get("merchant_page", 0) + 1
+        )
+        return
+
+    if message == t["prev_page"] and context.user_data.get("merchant_category"):
+        await show_merchant_page(
+            update, context, lang,
+            page=context.user_data.get("merchant_page", 0) - 1
+        )
+        return
+
+    if message == t["category"]:
+        await update.message.reply_text(
+            t["choose_category"], reply_markup=main_keyboard(lang)
+        )
+        return
+
+    if message == t["back_menu"]:
+        context.user_data.pop("merchant_ids", None)
+        context.user_data.pop("merchant_category", None)
+        await update.message.reply_text(
+            t["welcome"], reply_markup=main_keyboard(lang)
+        )
+        return
 
     # Persistent bottom-menu buttons are ordinary text messages.
     if message == t["language"]:
