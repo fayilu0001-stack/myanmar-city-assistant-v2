@@ -11,7 +11,10 @@ from functools import wraps
 from werkzeug.utils import secure_filename
 
 from flask import Flask, render_template, request, redirect, url_for, session, flash
-from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram import (
+    Update, InlineKeyboardButton, InlineKeyboardMarkup,
+    ReplyKeyboardMarkup, KeyboardButton
+)
 from telegram.ext import (
     Application, CommandHandler, CallbackQueryHandler,
     MessageHandler, ContextTypes, filters
@@ -736,49 +739,31 @@ def save_user(update):
 
 
 def main_keyboard(lang):
+    """Persistent service menu shown below Telegram's message input."""
     t = TEXTS[lang]
-
     keyboard = [
-        [
-            InlineKeyboardButton(
-                t["shopping"], callback_data="category:shopping"
-            ),
-            InlineKeyboardButton(
-                t["hotel"], callback_data="category:hotel"
-            )
-        ],
-        [
-            InlineKeyboardButton(
-                t["fun"], callback_data="category:fun"
-            ),
-            InlineKeyboardButton(
-                t["exchange"], callback_data="category:exchange"
-            )
-        ],
-        [
-            InlineKeyboardButton(
-                t["taxi"], callback_data="taxi"
-            )
-        ],
-        [
-            InlineKeyboardButton(
-                t["medical"], callback_data="category:medical"
-            ),
-            InlineKeyboardButton(
-                t["car"], callback_data="category:car"
-            )
-        ],
-        [
-            InlineKeyboardButton(
-                t["support"], callback_data="support"
-            ),
-            InlineKeyboardButton(
-                t["language"], callback_data="language"
-            )
-        ]
+        [KeyboardButton(t["shopping"]), KeyboardButton(t["hotel"])],
+        [KeyboardButton(t["fun"]), KeyboardButton(t["exchange"])],
+        [KeyboardButton(t["taxi"])],
+        [KeyboardButton(t["medical"]), KeyboardButton(t["car"])],
+        [KeyboardButton(t["support"]), KeyboardButton(t["language"])],
     ]
+    return ReplyKeyboardMarkup(
+        keyboard,
+        resize_keyboard=True,
+        is_persistent=True,
+        one_time_keyboard=False
+    )
 
-    return InlineKeyboardMarkup(keyboard)
+
+def language_keyboard():
+    return ReplyKeyboardMarkup(
+        [[KeyboardButton("中文"), KeyboardButton("မြန်မာ")],
+         [KeyboardButton("⬅️ 返回菜单")]],
+        resize_keyboard=True,
+        is_persistent=True,
+        one_time_keyboard=False
+    )
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -804,32 +789,22 @@ async def button_handler(
     data = query.data
 
     if data == "language":
-        keyboard = InlineKeyboardMarkup([
-            [
-                InlineKeyboardButton("中文", callback_data="lang:zh"),
-                InlineKeyboardButton("မြန်မာ", callback_data="lang:my")
-            ]
-        ])
-
-        await query.edit_message_text(
+        await query.message.reply_text(
             "请选择语言 / ဘာသာစကားရွေးပါ",
-            reply_markup=keyboard
+            reply_markup=language_keyboard()
         )
 
     elif data.startswith("lang:"):
         new_lang = data.split(":", 1)[1]
-
         if new_lang not in TEXTS:
             new_lang = "zh"
-
         with conn() as db:
             db.execute(
                 "UPDATE users SET lang=? WHERE user_id=?",
                 (new_lang, user_id)
             )
             db.commit()
-
-        await query.edit_message_text(
+        await query.message.reply_text(
             TEXTS[new_lang]["welcome"],
             reply_markup=main_keyboard(new_lang)
         )
@@ -857,11 +832,68 @@ async def text_handler(
     if not update.message or not update.effective_user:
         return
 
-    if not context.user_data.get("waiting_taxi"):
+    user = update.effective_user
+    message = (update.message.text or "").strip()
+    lang = user_lang(user.id)
+    t = TEXTS[lang]
+
+    # Persistent bottom-menu buttons are ordinary text messages.
+    if message == t["language"]:
+        context.user_data["waiting_taxi"] = False
+        await update.message.reply_text(
+            "请选择语言 / ဘာသာစကားရွေးပါ",
+            reply_markup=language_keyboard()
+        )
         return
 
-    user = update.effective_user
-    message = update.message.text or ""
+    if message in ("中文", "မြန်မာ"):
+        new_lang = "zh" if message == "中文" else "my"
+        with conn() as db:
+            db.execute(
+                "UPDATE users SET lang=? WHERE user_id=?",
+                (new_lang, user.id)
+            )
+            db.commit()
+        context.user_data["waiting_taxi"] = False
+        await update.message.reply_text(
+            TEXTS[new_lang]["welcome"],
+            reply_markup=main_keyboard(new_lang)
+        )
+        return
+
+    if message == "⬅️ 返回菜单":
+        context.user_data["waiting_taxi"] = False
+        await update.message.reply_text(
+            TEXTS[lang]["welcome"],
+            reply_markup=main_keyboard(lang)
+        )
+        return
+
+    if message == t["taxi"]:
+        context.user_data["waiting_taxi"] = True
+        await update.message.reply_text(t["ask_taxi"])
+        return
+
+    if message == t["support"]:
+        context.user_data["waiting_taxi"] = False
+        support = setting("support_username")
+        await update.message.reply_text(
+            "客服：" + support if support else t["other"],
+            reply_markup=main_keyboard(lang)
+        )
+        return
+
+    category_keys = ("shopping", "hotel", "fun", "exchange", "medical", "car")
+    if message in [t[k] for k in category_keys]:
+        context.user_data["waiting_taxi"] = False
+        await update.message.reply_text(
+            t["other"],
+            reply_markup=main_keyboard(lang)
+        )
+        return
+
+    if not context.user_data.get("waiting_taxi"):
+        return
 
     with conn() as db:
         db.execute("""
