@@ -123,6 +123,19 @@ def init_db():
         );
         """)
 
+        # Taxi fleet upgrades (safe for existing databases)
+        for table, column, definition in [
+            ("drivers", "username", "TEXT DEFAULT ''"),
+            ("drivers", "authorized", "INTEGER DEFAULT 0"),
+            ("drivers", "online", "INTEGER DEFAULT 0"),
+            ("orders", "driver_user_id", "INTEGER"),
+            ("orders", "driver_name", "TEXT DEFAULT ''"),
+            ("orders", "accepted_at", "TEXT DEFAULT ''"),
+        ]:
+            cols = [r[1] for r in db.execute(f"PRAGMA table_info({table})").fetchall()]
+            if column not in cols:
+                db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+
         upgrades = [
             ("merchants", "media_json", "TEXT DEFAULT '[]'"),
             ("posts", "media_json", "TEXT DEFAULT '[]'"),
@@ -633,6 +646,45 @@ def taxi_status(i):
 
 
 # =========================================================
+# Driver administration
+# =========================================================
+@web.route("/drivers", methods=["GET", "POST"])
+@login_required
+def drivers():
+    if request.method == "POST":
+        username = request.form.get("username", "").strip().lstrip("@")
+        name = request.form.get("name", "").strip()
+        phone = request.form.get("phone", "").strip()
+        if username:
+            with conn() as db:
+                db.execute("INSERT INTO drivers(username,name,phone,authorized,online,status) VALUES(?,?,?,1,0,'offline')", (username.lower(), name, phone))
+                db.commit()
+            flash("司机已授权。司机需要先给机器人发送 /start。")
+        return redirect(url_for("drivers"))
+    with conn() as db:
+        rows = db.execute("SELECT * FROM drivers ORDER BY id DESC").fetchall()
+    return render_template("drivers.html", drivers=rows, rows=rows)
+
+
+@web.route("/drivers/toggle/<int:i>", methods=["POST"])
+@login_required
+def driver_toggle(i):
+    with conn() as db:
+        db.execute("UPDATE drivers SET authorized=CASE WHEN authorized=1 THEN 0 ELSE 1 END WHERE id=?", (i,))
+        db.commit()
+    return redirect(url_for("drivers"))
+
+
+@web.route("/drivers/delete/<int:i>", methods=["POST"])
+@login_required
+def driver_delete(i):
+    with conn() as db:
+        db.execute("DELETE FROM drivers WHERE id=?", (i,))
+        db.commit()
+    return redirect(url_for("drivers"))
+
+
+# =========================================================
 # Settings
 # =========================================================
 @web.route("/settings", methods=["GET", "POST"])
@@ -756,22 +808,29 @@ def save_user(update):
         db.commit()
 
 
-def main_keyboard(lang):
-    """Persistent service menu shown below Telegram's message input."""
+def driver_for(user_id):
+    with conn() as db:
+        return db.execute("SELECT * FROM drivers WHERE user_id=? AND authorized=1", (user_id,)).fetchone()
+
+
+def main_keyboard(lang, user_id=None):
+    """Passengers keep the original menu; authorized drivers get driver controls."""
     t = TEXTS[lang]
-    keyboard = [
-        [KeyboardButton(t["shopping"]), KeyboardButton(t["supermarket"])],
-        [KeyboardButton(t["hotel"]), KeyboardButton(t["fun"])],
-        [KeyboardButton(t["exchange"]), KeyboardButton(t["medical"])],
-        [KeyboardButton(t["car"]), KeyboardButton(t["taxi"])],
-        [KeyboardButton(t["support"]), KeyboardButton(t["language"])],
-    ]
-    return ReplyKeyboardMarkup(
-        keyboard,
-        resize_keyboard=True,
-        is_persistent=True,
-        one_time_keyboard=False
-    )
+    driver = driver_for(user_id) if user_id else None
+    if driver:
+        keyboard = [
+            [KeyboardButton("📋 我的订单"), KeyboardButton("📚 订单记录")],
+            [KeyboardButton("🟢 上线接单"), KeyboardButton("🔴 结束接单")],
+        ]
+    else:
+        keyboard = [
+            [KeyboardButton(t["shopping"]), KeyboardButton(t["supermarket"])],
+            [KeyboardButton(t["hotel"]), KeyboardButton(t["fun"])],
+            [KeyboardButton(t["exchange"]), KeyboardButton(t["medical"])],
+            [KeyboardButton(t["car"]), KeyboardButton(t["taxi"])],
+            [KeyboardButton(t["support"]), KeyboardButton(t["language"])],
+        ]
+    return ReplyKeyboardMarkup(keyboard, resize_keyboard=True, is_persistent=True, one_time_keyboard=False)
 
 
 def language_keyboard():
@@ -786,11 +845,16 @@ def language_keyboard():
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     save_user(update)
+    tg_user = update.effective_user
+    with conn() as db:
+        if tg_user.username:
+            db.execute("UPDATE drivers SET user_id=?, name=CASE WHEN name='' THEN ? ELSE name END WHERE lower(username)=? AND (user_id IS NULL OR user_id=?)", (tg_user.id, tg_user.full_name, tg_user.username.lower(), tg_user.id))
+            db.commit()
     lang = user_lang(update.effective_user.id)
 
     await update.message.reply_text(
         TEXTS[lang]["welcome"],
-        reply_markup=main_keyboard(lang)
+        reply_markup=main_keyboard(lang, update.effective_user.id)
     )
 
 
@@ -805,6 +869,31 @@ async def button_handler(
     lang = user_lang(user_id)
     t = TEXTS[lang]
     data = query.data
+
+    if data.startswith("taxi:claim:"):
+        try:
+            order_id = int(data.rsplit(":", 1)[1])
+        except ValueError:
+            await query.message.reply_text("订单编号无效。")
+            return
+        driver = driver_for(user_id)
+        if not driver or not driver["online"]:
+            await query.message.reply_text("请先获得司机授权并上线接单。")
+            return
+        with conn() as db:
+            cur = db.execute("UPDATE orders SET status='已接单',driver_user_id=?,driver_name=?,accepted_at=? WHERE id=? AND status='待接单' AND driver_user_id IS NULL", (user_id, driver["name"] or query.from_user.full_name, datetime.now().strftime("%Y-%m-%d %H:%M:%S"), order_id))
+            won = cur.rowcount == 1
+            order = db.execute("SELECT * FROM orders WHERE id=?", (order_id,)).fetchone()
+            db.commit()
+        if not won:
+            await query.message.reply_text("订单已被其他司机抢走。")
+            return
+        await query.message.reply_text(f"抢单成功！订单 #{order_id}\n乘客电话：{order['phone']}\n乘客 Telegram ID：{order['user_id']}")
+        try:
+            await context.bot.send_message(chat_id=order["user_id"], text=f"🚕 司机已接单！\n司机：{driver['name'] or query.from_user.full_name}\n司机电话：{driver['phone'] or '请通过 Telegram 联系司机'}\n订单编号：#{order_id}")
+        except Exception:
+            logger.exception("Failed to notify passenger about claimed order")
+        return
 
     if data == "language":
         await query.message.reply_text(
@@ -824,7 +913,7 @@ async def button_handler(
             db.commit()
         await query.message.reply_text(
             TEXTS[new_lang]["welcome"],
-            reply_markup=main_keyboard(new_lang)
+            reply_markup=main_keyboard(new_lang, user_id)
         )
 
     elif data == "taxi":
@@ -1056,7 +1145,7 @@ async def text_handler(
         context.user_data["waiting_taxi"] = False
         await update.message.reply_text(
             TEXTS[new_lang]["welcome"],
-            reply_markup=main_keyboard(new_lang)
+            reply_markup=main_keyboard(new_lang, user_id)
         )
         return
 
@@ -1066,6 +1155,32 @@ async def text_handler(
             TEXTS[lang]["welcome"],
             reply_markup=main_keyboard(lang)
         )
+        return
+
+    # Driver commands are visible only to authorized drivers.
+    driver = driver_for(user.id)
+    if driver and message == "🟢 上线接单":
+        with conn() as db:
+            db.execute("UPDATE drivers SET online=1,status='online' WHERE user_id=?", (user.id,)); db.commit()
+        await update.message.reply_text("已上线，开始接收新订单。", reply_markup=main_keyboard(lang, user.id)); return
+    if driver and message == "🔴 结束接单":
+        with conn() as db:
+            db.execute("UPDATE drivers SET online=0,status='offline' WHERE user_id=?", (user.id,)); db.commit()
+        await update.message.reply_text("已结束接单。", reply_markup=main_keyboard(lang, user.id)); return
+    if driver and message in ("📋 我的订单", "📚 订单记录"):
+        with conn() as db:
+            if message == "📋 我的订单":
+                rows = db.execute("SELECT * FROM orders WHERE (status='待处理' AND driver_user_id IS NULL) OR driver_user_id=? ORDER BY id DESC LIMIT 20", (user.id,)).fetchall()
+            else:
+                rows = db.execute("SELECT * FROM orders WHERE driver_user_id=? ORDER BY id DESC LIMIT 30", (user.id,)).fetchall()
+        if not rows:
+            await update.message.reply_text("目前没有订单。", reply_markup=main_keyboard(lang, user.id)); return
+        for row in rows:
+            msg = f"订单 #{row['id']}\n上车：{row['pickup']}\n目的地：{row['destination']}\n状态：{row['status']}"
+            markup = None
+            if row['status'] == '待处理' and row['driver_user_id'] is None:
+                markup = InlineKeyboardMarkup([[InlineKeyboardButton("🚕 抢单", callback_data=f"taxi:claim:{row['id']}")]])
+            await update.message.reply_text(msg, reply_markup=markup)
         return
 
     if message == t["taxi"]:
@@ -1100,31 +1215,25 @@ async def text_handler(
     if not context.user_data.get("waiting_taxi"):
         return
 
+    # Taxi request format: pickup / destination / phone on separate lines.
+    parts = [x.strip() for x in message.splitlines() if x.strip()]
+    pickup = parts[0] if parts else message
+    destination = parts[1] if len(parts) > 1 else "待补充"
+    phone = parts[2] if len(parts) > 2 else "待补充"
     with conn() as db:
-        db.execute("""
-            INSERT INTO orders(
-                user_id,customer,pickup,destination,phone,status
-            )
-            VALUES(?,?,?,?,?,?)
-        """, (
-            user.id,
-            user.full_name or "",
-            message,
-            "",
-            "",
-            "待处理"
-        ))
-
-        order_id = db.execute(
-            "SELECT last_insert_rowid()"
-        ).fetchone()[0]
-
+        db.execute("INSERT INTO orders(user_id,customer,pickup,destination,phone,status) VALUES(?,?,?,?,?,'待处理')", (user.id, user.full_name or "", pickup, destination, phone))
+        order_id = db.execute("SELECT last_insert_rowid()").fetchone()[0]
+        online = db.execute("SELECT user_id FROM drivers WHERE authorized=1 AND online=1 AND user_id IS NOT NULL").fetchall()
         db.commit()
-
     context.user_data["waiting_taxi"] = False
     lang = user_lang(user.id)
-
-    await update.message.reply_text(TEXTS[lang]["received"])
+    await update.message.reply_text(f"✅ 打车订单已提交！订单编号：#{order_id}\n上车地点：{pickup}\n目的地：{destination}\n联系电话：{phone}\n正在等待司机接单。")
+    claim_markup = InlineKeyboardMarkup([[InlineKeyboardButton("🚕 抢单", callback_data=f"taxi:claim:{order_id}")]])
+    for driver_row in online:
+        try:
+            await context.bot.send_message(chat_id=driver_row["user_id"], text=f"🚕 新打车订单 #{order_id}\n上车：{pickup}\n目的地：{destination}\n乘客电话：接单后查看", reply_markup=claim_markup)
+        except Exception:
+            logger.exception("Failed to notify driver")
 
     admin_chat_id = setting("admin_chat_id")
 
